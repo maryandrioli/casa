@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<title>Casa geométrica — piso baixo, paredes largas, teto alto</title>
+<style>
+  :root { --stroke: #222; --bg: #fbfbfd; }
+  html, body {
+    height: 100%; margin: 0; background: var(--bg);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; color: #222;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  .wrap { display: grid; place-items: center; gap: 8px; height: 100%; padding: 12px; }
+  .stage { position: relative; }
+  svg {
+    width: min(100vw, 900px); height: auto; max-height: 85vh; display: block;
+    background: white; border: 1px solid #e5e7eb; border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.08);
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  .shape { transform-box: fill-box; transform-origin: center;
+    transition: transform 600ms cubic-bezier(.2,.8,.2,1); }
+  .hit { fill: transparent; cursor: pointer; touch-action: none; }
+  .badges { position: absolute; left: 0; right: 0; top: -34px; display: flex; justify-content: center; gap: 12px; pointer-events: none; }
+  .badge {
+    display: none; padding: 6px 10px; border: 1px solid #e5e7eb; border-radius: 999px; background: #fff;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06); font-size: 13px; letter-spacing: .3px; text-transform: uppercase;
+  }
+  .badge.show { display: inline-flex; }
+  .badge.right { position: absolute; right: 8px; top: -34px; }
+  .badge.bottom { position: absolute; left: 50%; transform: translateX(-50%); bottom: -34px; }
+  .hint { font-size: 14px; color: #4b5563; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage">
+    <!-- badges: aparecem on-demand -->
+    <div id="badge-roof" class="badge">Teto alto</div>
+    <div id="badge-walls" class="badge right">Paredes largas</div>
+
+    <svg id="scene" viewBox="0 0 800 600" role="img" aria-labelledby="title desc">
+      <title id="title">Casa geométrica interativa</title>
+      <desc id="desc">
+        Clique/toque no piso para baixar e inserir formas. Clique/toque nas laterais para criar grupos
+        e alargar a casa. Clique/toque no topo para elevar o triângulo e enviar algumas formas para lá.
+      </desc>
+
+      <!-- Casa desenhada sem preenchimento. Retângulo sem linha superior; triângulo sem base -->
+      <g id="house" fill="none" stroke="var(--stroke)" stroke-width="2">
+        <!-- retângulo -->
+        <line id="rect-left"   x1="200" y1="260" x2="200" y2="520" />
+        <line id="rect-right"  x1="600" y1="260" x2="600" y2="520" />
+        <line id="rect-bottom" x1="200" y1="520" x2="600" y2="520" />
+        <!-- triângulo -->
+        <line id="roof-left"  x1="200" y1="260" x2="400" y2="150" />
+        <line id="roof-right" x1="600" y1="260" x2="400" y2="150" />
+      </g>
+
+      <!-- Formas -->
+      <g id="shapesLayer" aria-label="Formas"></g>
+
+      <!-- Áreas de toque (maiores para mobile) -->
+      <rect id="hit-base" class="hit" x="180" y="500" width="440" height="50"></rect>
+      <rect id="hit-left" class="hit" x="170" y="230" width="60" height="320"></rect>
+      <rect id="hit-right" class="hit" x="570" y="230" width="60" height="320"></rect>
+      <!-- pequeno triângulo de hit no topo -->
+      <polygon id="hit-roof" class="hit" points="360,170 440,170 400,120"></polygon>
+    </svg>
+
+    <div id="badge-floor" class="badge bottom">Piso baixo</div>
+  </div>
+
+  <p class="hint">
+    piso: toque/click na base. paredes: toque/click nas laterais. teto: toque/click no topo.
+  </p>
+</div>
+
+<script>
+(function() {
+  // Estado da casa
+  const HOUSE = { left:200, right:600, top:260, bottom:520, peakY:150 };
+
+  // refs
+  const layer = document.getElementById('shapesLayer');
+  const rectLeft = document.getElementById('rect-left');
+  const rectRight = document.getElementById('rect-right');
+  const rectBottom = document.getElementById('rect-bottom');
+  const roofLeft = document.getElementById('roof-left');
+  const roofRight = document.getElementById('roof-right');
+  const hitBase = document.getElementById('hit-base');
+  const hitLeft = document.getElementById('hit-left');
+  const hitRight = document.getElementById('hit-right');
+  const hitRoof = document.getElementById('hit-roof');
+
+  const badgeRoof = document.getElementById('badge-roof');
+  const badgeWalls = document.getElementById('badge-walls');
+  const badgeFloor = document.getElementById('badge-floor');
+
+  // utils
+  const rand = (min, max) => Math.random()*(max-min)+min;
+  const randInt = (min, max) => Math.floor(rand(min, max+1));
+  const pick = (a) => a[Math.floor(Math.random()*a.length)];
+  const cx = () => (HOUSE.left + HOUSE.right) / 2;
+  const halfW = () => (HOUSE.right - HOUSE.left) / 2;
+
+  // criação de formas
+  function randomPastel(){ const h=randInt(0,360), s=rand(60,75), l=rand(70,85); return `hsl(${h} ${s}% ${l}%)`; }
+  function createShape(kind, size=18) {
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.classList.add('shape'); g.dataset.kind = kind;
+    const stroke='var(--stroke)', sw=1.5, NS='http://www.w3.org/2000/svg';
+    if (kind==='quad'){ const r=document.createElementNS(NS,'rect'); r.setAttribute('x',-size/2); r.setAttribute('y',-size/2);
+      r.setAttribute('width',size); r.setAttribute('height',size); r.setAttribute('fill',randomPastel());
+      r.setAttribute('stroke',stroke); r.setAttribute('stroke-width',sw); g.appendChild(r); }
+    else if (kind==='circ'){ const c=document.createElementNS(NS,'circle'); c.setAttribute('r',size/2);
+      c.setAttribute('fill',randomPastel()); c.setAttribute('stroke',stroke); c.setAttribute('stroke-width',sw); g.appendChild(c); }
+    else if (kind==='tri'){ const p=document.createElementNS(NS,'polygon'); const h=size*0.866;
+      p.setAttribute('points',`0,${-h/2} ${-size/2},${h/2} ${size/2},${h/2}`);
+      p.setAttribute('fill',randomPastel()); p.setAttribute('stroke',stroke); p.setAttribute('stroke-width',sw); g.appendChild(p); }
+    else if (kind==='pent'){ const p=document.createElementNS(NS,'polygon'); const r=size/2, pts=[];
+      for(let i=0;i<5;i++){ const a=(i/5)*2*Math.PI - Math.PI/2; pts.push(`${Math.cos(a)*r},${Math.sin(a)*r}`); }
+      p.setAttribute('points',pts.join(' ')); p.setAttribute('fill',randomPastel()); p.setAttribute('stroke',stroke); p.setAttribute('stroke-width',sw); g.appendChild(p); }
+    else if (kind==='star'){ const p=document.createElementNS(NS,'polygon'); const r1=size/2, r2=size/4, pts=[];
+      for(let i=0;i<10;i++){ const r=i%2? r2:r1; const a=(i/10)*2*Math.PI - Math.PI/2; pts.push(`${Math.cos(a)*r},${Math.sin(a)*r}`); }
+      p.setAttribute('points',pts.join(' ')); p.setAttribute('fill',randomPastel()); p.setAttribute('stroke',stroke); p.setAttribute('stroke-width',sw); g.appendChild(p); }
+    layer.appendChild(g); return g;
+  }
+  function animateTo(el, x, y, ms=600, delay=0){ return new Promise(res=>{
+    el.style.transition=`transform ${ms}ms cubic-bezier(.2,.8,.2,1) ${delay}ms`; el.style.transform=`translate(${x}px,${y}px)`;
+    const done=()=>{ el.removeEventListener('transitionend',done); res(); }; el.addEventListener('transitionend',done,{once:true});
+  });}
+
+  // pontos aleatórios e packing
+  function pointInRect(m=20){ return { x: rand(HOUSE.left+m, HOUSE.right-m), y: rand(HOUSE.top+m, HOUSE.bottom-m) }; }
+  function gridPackingRect(spacing=48){
+    const pts=[]; const sx=HOUSE.left+spacing, ex=HOUSE.right-spacing, sy=HOUSE.top+spacing, ey=HOUSE.bottom-spacing;
+    let row=0; for(let y=sy; y<=ey; y+=spacing){ const off=(row%2)? spacing*0.5:0; for(let x=sx+off; x<=ex; x+=spacing) pts.push({x,y}); row++; }
+    shuffle(pts); return pts;
+  }
+  function trianglePacking(spacing=46){
+    const pts=[]; for(let y=HOUSE.peakY+spacing; y<=HOUSE.top-spacing*0.5; y+=spacing){
+      const t=(y - HOUSE.peakY)/(HOUSE.top - HOUSE.peakY); const half=halfW()*t;
+      const left=cx()-half+spacing*0.5, right=cx()+half-spacing*0.5; const count=Math.max(1, Math.floor((right-left)/spacing));
+      const off=((Math.floor(y/spacing))%2)? spacing*0.5:0; for(let i=0;i<count;i++){ const x=left+off+i*spacing; if(x>=left&&x<=right) pts.push({x,y}); }
+    } shuffle(pts); return pts;
+  }
+  function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } }
+
+  // trios próximos (sem sobrepor) em torno de um centro
+  function placeTrio(center, trio, r=16){
+    const offs=[ {dx:0,dy:-r}, {dx:-r*0.9,dy:r*0.6}, {dx:r*0.9,dy:r*0.6} ];
+    trio.forEach((el,j)=> animateTo(el, center.x+offs[j].dx, center.y+offs[j].dy, 520, randInt(0,120)));
+  }
+  const chunk=(arr,n)=>{ const out=[]; for(let i=0;i<arr.length;i+=n) out.push(arr.slice(i,i+n)); return out; };
+
+  // Estado de cliques
+  let floorActivated=false, wallsWide=false;
+
+  // 1) Piso baixo: amplia para baixo + insere formas aos poucos
+  function onFloor(){
+    badgeFloor.classList.add('show');
+    if(!floorActivated){
+      floorActivated=true;
+      // anima base descendo um pouco
+      const newBottom = Math.min(580, HOUSE.bottom + 40);
+      HOUSE.bottom = newBottom;
+      rectLeft.setAttribute('y2', newBottom);
+      rectRight.setAttribute('y2', newBottom);
+      rectBottom.setAttribute('y1', newBottom); rectBottom.setAttribute('y2', newBottom);
+      hitBase.setAttribute('y', newBottom - 20);
+
+      // inserir formas em ondas
+      let waves = 6;
+      const kinds=['tri','quad','circ','pent','star'];
+      const timer = setInterval(()=>{
+        if(waves-- <= 0){ clearInterval(timer); return; }
+        for(let i=0;i<6;i++){
+          const s = createShape(pick(kinds), randInt(16,26));
+          // nasce abaixo do piso e entra
+          const startX = rand(HOUSE.left+30, HOUSE.right-30);
+          const startY = HOUSE.bottom + 30;
+          const target = pointInRect(24);
+          s.style.transform = `translate(${startX}px,${startY}px)`;
+          requestAnimationFrame(()=> animateTo(s, target.x, target.y, 700, randInt(0,200)));
+        }
+      }, 350);
+    } else {
+      // cliques subsequentes: adicionar mais algumas formas
+      const kinds=['tri','quad','circ','pent','star'];
+      for(let i=0;i<8;i++){
+        const s = createShape(pick(kinds), randInt(16,26));
+        const startX = rand(HOUSE.left+30, HOUSE.right-30);
+        const startY = HOUSE.bottom + 30;
+        const target = pointInRect(24);
+        s.style.transform = `translate(${startX}px,${startY}px)`;
+        requestAnimationFrame(()=> animateTo(s, target.x, target.y, 700, randInt(0,200)));
+      }
+    }
+  }
+
+  // 2) Paredes largas: formar grupos e alargar laterais
+  function onWalls(){
+    badgeWalls.classList.add('show');
+    const nodes=[...layer.querySelectorAll('.shape')]; if(!nodes.length) return;
+    if(!wallsWide){
+      wallsWide=true;
+      HOUSE.left = Math.max(120, HOUSE.left - 50);
+      HOUSE.right= Math.min(680, HOUSE.right + 50);
+      // atualiza linhas da casa
+      rectLeft.setAttribute('x1', HOUSE.left); rectLeft.setAttribute('x2', HOUSE.left);
+      rectRight.setAttribute('x1', HOUSE.right); rectRight.setAttribute('x2', HOUSE.right);
+      rectBottom.setAttribute('x1', HOUSE.left); rectBottom.setAttribute('x2', HOUSE.right);
+      roofLeft.setAttribute('x1', HOUSE.left); roofRight.setAttribute('x1', HOUSE.right);
+      hitLeft.setAttribute('x', HOUSE.left-30); hitRight.setAttribute('x', HOUSE.right-30);
+      hitBase.setAttribute('x', HOUSE.left+20); hitBase.setAttribute('width', (HOUSE.right-HOUSE.left)-40);
+    }
+
+    // formar grupos como no código anterior (trios sem sobreposição) ocupando o retângulo todo
+    const cells = gridPackingRect(48);
+    let ci=0;
+    for(const trio of chunk(nodes,3)){
+      if(ci >= cells.length) break;
+      const c = cells[ci++];
+      placeTrio(c, trio, 16);
+    }
+  }
+
+  // 3) Teto alto: expande o pico e envia parte das formas ao triângulo, mantendo outras no retângulo
+  function onRoof(){
+    badgeRoof.classList.add('show');
+    const nodes=[...layer.querySelectorAll('.shape')]; if(!nodes.length) return;
+    HOUSE.peakY = Math.max(70, HOUSE.peakY - 18);
+    roofLeft.setAttribute('x2', (HOUSE.left+HOUSE.right)/2); roofLeft.setAttribute('y2', HOUSE.peakY);
+    roofRight.setAttribute('x2', (HOUSE.left+HOUSE.right)/2); roofRight.setAttribute('y2', HOUSE.peakY);
+
+    // divide 40% para triângulo, restante fica
+    const shuffled = nodes.slice().sort(()=>Math.random()-0.5);
+    const triCount = Math.floor(nodes.length*0.4);
+    const triPart = shuffled.slice(0, triCount);
+    const rectPart= shuffled.slice(triCount);
+
+    const triCells = trianglePacking(46);
+    const rectCells= gridPackingRect(48);
+    let ti=0, ri=0;
+    for(const trio of chunk(triPart,3)){ if(ti>=triCells.length) break; placeTrio(triCells[ti++], trio, 16); }
+    for(const trio of chunk(rectPart,3)){ if(ri>=rectCells.length) break; placeTrio(rectCells[ri++], trio, 16); }
+  }
+
+  // eventos (iOS-friendly)
+  function bindTap(el, handler){
+    if(window.PointerEvent){ el.addEventListener('pointerdown', e=>{ e.preventDefault(); handler(); }, {passive:false}); }
+    else {
+      let tapped=false;
+      el.addEventListener('touchstart', e=>{ tapped=true; e.preventDefault(); handler(); }, {passive:false});
+      el.addEventListener('click', e=>{ if(!tapped){ handler(); } tapped=false; });
+    }
+  }
+  bindTap(hitBase, onFloor);
+  bindTap(hitLeft, onWalls);
+  bindTap(hitRight, onWalls);
+  bindTap(hitRoof, onRoof);
+
+  // inicialmente: sem figuras
+  // nada a fazer
+})();</script>
+</body>
+</html>
